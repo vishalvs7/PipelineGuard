@@ -1,0 +1,56 @@
+name: Security Scan Pipeline
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  security-scan:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - uses: actions/checkout@v3
+    
+    - name: Setup Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.10'
+    
+    - name: Install tools
+      run: |
+        pip install bandit checkov
+        wget https://github.com/aquasecurity/trivy/releases/download/v0.45.0/trivy_0.45.0_Linux-64bit.deb
+        sudo dpkg -i trivy_0.45.0_Linux-64bit.deb
+    
+    - name: Run Bandit
+      run: bandit -r app -f json -o reports/bandit.json -lll || true
+    
+    - name: Run Trivy
+      run: trivy fs --format json --output reports/trivy.json app/ || true
+    
+    - name: Run Checkov
+      run: checkov -d infra --output json --output-file-path reports/checkov.json || true
+    
+    - name: Parse reports
+      run: python scripts/parse_reports.py
+    
+    - name: Check for critical/high
+      run: |
+        if [ -f reports/unified_report.json ]; then
+          CRITICAL=$(jq '.severity_summary.CRITICAL' reports/unified_report.json)
+          HIGH=$(jq '.severity_summary.HIGH' reports/unified_report.json)
+          if [ "$CRITICAL" -gt 0 ] || [ "$HIGH" -gt 0 ]; then
+            echo "❌ Found $CRITICAL critical and $HIGH high issues"
+            exit 1
+          fi
+        fi
+    
+    - name: Upload reports
+      uses: actions/upload-artifact@v3
+      if: always()
+      with:
+        name: security-reports
+        path: reports/
